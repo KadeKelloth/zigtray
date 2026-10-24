@@ -1,0 +1,23 @@
+# Zig build artifacts & cache
+.zig-cache/
+zig-out/
+
+# Editor metadata
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Windows system files
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# Binary and debug artifacts
+*.exe
+*.dll
+*.pdb
+*.obj
+*.o
+*.lib
+*.a
