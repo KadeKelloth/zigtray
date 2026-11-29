@@ -9,6 +9,8 @@ pub const Icon = union(enum) {
     default,
     handle: win32.HICON,
     path: []const u8,
+    bytes: []const u8,
+    resource: u16,
 };
 
 pub const MenuItem = struct {
@@ -94,24 +96,9 @@ pub const Tray = struct {
             return Error.OutOfMemory;
         };
 
-        var ico: ?win32.HICON = null;
-        var owned = false;
-
-        switch (opts.icon) {
-            .default => ico = win32.LoadIconW(null, win32.IDI_APPLICATION),
-            .handle => |h| ico = h,
-            .path => |p| {
-                var p_w: [260]win32.WCHAR = undefined;
-                utf8ToWideZ(&p_w, p);
-                const raw = win32.LoadImageW(null, &p_w, win32.IMAGE_ICON, 0, 0, win32.LR_LOADFROMFILE | win32.LR_DEFAULTSIZE);
-                if (raw) |img| {
-                    ico = @ptrCast(img);
-                    owned = true;
-                } else {
-                    ico = win32.LoadIconW(null, win32.IDI_APPLICATION);
-                }
-            },
-        }
+        const loaded = loadIcon(opts.icon, 0, 0);
+        const ico: ?win32.HICON = loaded.handle orelse win32.LoadIconW(null, win32.IDI_APPLICATION);
+        const owned: bool = if (loaded.handle != null) loaded.owned else false;
 
         self.* = .{
             .alloc = alloc,
@@ -191,24 +178,15 @@ pub const Tray = struct {
     }
 
     pub fn setIcon(self: *Tray, ic: Icon) void {
+        const loaded = loadIcon(ic, 0, 0);
+        const new_ico = loaded.handle orelse return;
+
         if (self.icon_owned and self.hicon != null) {
             _ = win32.DestroyIcon(self.hicon.?);
-            self.icon_owned = false;
         }
 
-        switch (ic) {
-            .default => self.hicon = win32.LoadIconW(null, win32.IDI_APPLICATION),
-            .handle => |h| self.hicon = h,
-            .path => |p| {
-                var p_w: [260]win32.WCHAR = undefined;
-                utf8ToWideZ(&p_w, p);
-                const raw = win32.LoadImageW(null, &p_w, win32.IMAGE_ICON, 0, 0, win32.LR_LOADFROMFILE | win32.LR_DEFAULTSIZE);
-                if (raw) |img| {
-                    self.hicon = @ptrCast(img);
-                    self.icon_owned = true;
-                }
-            },
-        }
+        self.hicon = new_ico;
+        self.icon_owned = loaded.owned;
 
         self.nid.hIcon = self.hicon;
         self.nid.uFlags = win32.NIF_ICON;
@@ -330,32 +308,206 @@ pub const Tray = struct {
     }
 };
 
-fn makeMenuBitmap(ic: Icon) ?win32.HBITMAP {
-    var temp_icon_owned = false;
-    const hico: win32.HICON = switch (ic) {
-        .default => win32.LoadIconW(null, win32.IDI_APPLICATION) orelse return null,
-        .handle => |h| h,
+const LoadedIcon = struct {
+    handle: ?win32.HICON,
+    owned: bool,
+};
+
+fn loadIcon(ic: Icon, cx: i32, cy: i32) LoadedIcon {
+    const default_size_flag: win32.UINT = if (cx == 0 and cy == 0) win32.LR_DEFAULTSIZE else 0;
+
+    return switch (ic) {
+        .default => .{
+            .handle = win32.LoadIconW(null, win32.IDI_APPLICATION),
+            .owned = false,
+        },
+        .handle => |h| .{
+            .handle = h,
+            .owned = false,
+        },
         .path => |p| blk: {
-            var p_w: [260]win32.WCHAR = undefined;
-            utf8ToWideZ(&p_w, p);
+            const raw = loadIconFromPath(p, cx, cy, default_size_flag) orelse break :blk .{
+                .handle = null,
+                .owned = false,
+            };
+            break :blk .{
+                .handle = raw,
+                .owned = true,
+            };
+        },
+        .bytes => |b| blk: {
+            const raw = loadIconFromBytes(b, cx, cy) orelse break :blk .{
+                .handle = null,
+                .owned = false,
+            };
+            break :blk .{
+                .handle = raw,
+                .owned = true,
+            };
+        },
+        .resource => |id| blk: {
+            const hinst = win32.GetModuleHandleW(null);
             const raw = win32.LoadImageW(
-                null,
-                &p_w,
+                hinst,
+                @ptrFromInt(id),
                 win32.IMAGE_ICON,
-                win32.GetSystemMetrics(win32.SM_CXSMICON),
-                win32.GetSystemMetrics(win32.SM_CYSMICON),
-                win32.LR_LOADFROMFILE,
-            ) orelse return null;
-            temp_icon_owned = true;
-            break :blk @ptrCast(raw);
+                cx,
+                cy,
+                win32.LR_DEFAULTCOLOR | default_size_flag,
+            ) orelse break :blk .{
+                .handle = null,
+                .owned = false,
+            };
+            break :blk .{
+                .handle = @ptrCast(raw),
+                .owned = true,
+            };
         },
     };
-    defer if (temp_icon_owned) {
-        _ = win32.DestroyIcon(hico);
-    };
+}
 
+pub fn isRelativePath(p: []const u8) bool {
+    if (p.len == 0) return false;
+    if (p[0] == '\\' or p[0] == '/') return false;
+    if (p.len >= 2 and p[1] == ':') return false;
+    return true;
+}
+
+pub fn resolveExeRelativePathW(dst: []win32.WCHAR, rel_path: []const u8) ?usize {
+    if (dst.len < 2 or !isRelativePath(rel_path)) return null;
+
+    var exe_buf: [1024]win32.WCHAR = undefined;
+    const exe_len = win32.GetModuleFileNameW(null, &exe_buf, exe_buf.len);
+    if (exe_len == 0 or exe_len >= exe_buf.len) return null;
+
+    var dir_len: usize = 0;
+    var i: usize = exe_len;
+    while (i > 0) {
+        i -= 1;
+        if (exe_buf[i] == '\\' or exe_buf[i] == '/') {
+            dir_len = i + 1;
+            break;
+        }
+    }
+    if (dir_len == 0 or dir_len >= dst.len) return null;
+
+    @memcpy(dst[0..dir_len], exe_buf[0..dir_len]);
+
+    const rel_dst = dst[dir_len..];
+    utf8ToWideZ(rel_dst, rel_path);
+
+    var rel_len: usize = 0;
+    while (rel_len < rel_dst.len and rel_dst[rel_len] != 0) : (rel_len += 1) {
+        if (rel_dst[rel_len] == '/') rel_dst[rel_len] = '\\';
+    }
+    if (rel_len == 0) return null;
+
+    return dir_len + rel_len;
+}
+
+fn loadIconFromPath(p: []const u8, cx: i32, cy: i32, extra_flags: win32.UINT) ?win32.HICON {
+    var p_w: [1024]win32.WCHAR = undefined;
+    utf8ToWideZ(&p_w, p);
+    const flags = win32.LR_LOADFROMFILE | extra_flags;
+
+    if (win32.LoadImageW(null, &p_w, win32.IMAGE_ICON, cx, cy, flags)) |raw| {
+        return @ptrCast(raw);
+    }
+
+    if (isRelativePath(p)) {
+        var exe_rel: [1024]win32.WCHAR = undefined;
+        if (resolveExeRelativePathW(&exe_rel, p) != null) {
+            if (win32.LoadImageW(null, &exe_rel, win32.IMAGE_ICON, cx, cy, flags)) |raw| {
+                return @ptrCast(raw);
+            }
+        }
+    }
+
+    return null;
+}
+
+pub fn selectIcoEntry(data: []const u8, target_w: i32, target_h: i32) ?[]const u8 {
+    if (data.len < 6) return null;
+
+    const reserved = std.mem.readInt(u16, data[0..2], .little);
+    const img_type = std.mem.readInt(u16, data[2..4], .little);
+    const count = std.mem.readInt(u16, data[4..6], .little);
+
+    if (reserved != 0 or img_type != 1 or count == 0) return null;
+
+    const dir_end: usize = 6 + @as(usize, count) * 16;
+    if (data.len < dir_end) return null;
+
+    var best_slice: ?[]const u8 = null;
+    var best_fits = false;
+    var best_diff: u32 = std.math.maxInt(u32);
+    var best_bpp: u16 = 0;
+
+    for (0..count) |idx| {
+        const off = 6 + idx * 16;
+        const raw_w = data[off];
+        const raw_h = data[off + 1];
+        const bpp = std.mem.readInt(u16, data[off + 6 ..][0..2], .little);
+        const bytes_in_res = std.mem.readInt(u32, data[off + 8 ..][0..4], .little);
+        const image_offset = std.mem.readInt(u32, data[off + 12 ..][0..4], .little);
+
+        if (bytes_in_res == 0) continue;
+        const start: u64 = image_offset;
+        const end: u64 = start + bytes_in_res;
+        if (end > data.len) continue;
+
+        const w: i32 = if (raw_w == 0) 256 else raw_w;
+        const h: i32 = if (raw_h == 0) 256 else raw_h;
+        const fits = (w >= target_w and h >= target_h);
+        const diff: u32 = @abs(w - target_w) + @abs(h - target_h);
+
+        const is_better = if (best_slice == null)
+            true
+        else if (fits != best_fits)
+            fits
+        else if (diff != best_diff)
+            diff < best_diff
+        else
+            bpp > best_bpp;
+
+        if (is_better) {
+            best_slice = data[@intCast(start)..@intCast(end)];
+            best_fits = fits;
+            best_diff = diff;
+            best_bpp = bpp;
+        }
+    }
+
+    return best_slice;
+}
+
+pub fn loadIconFromBytes(data: []const u8, cx: i32, cy: i32) ?win32.HICON {
+    const target_w: i32 = if (cx > 0) cx else win32.GetSystemMetrics(win32.SM_CXICON);
+    const target_h: i32 = if (cy > 0) cy else win32.GetSystemMetrics(win32.SM_CYICON);
+
+    const entry = selectIcoEntry(data, target_w, target_h) orelse return null;
+    const flags: win32.UINT = win32.LR_DEFAULTCOLOR | (if (cx == 0 and cy == 0) win32.LR_DEFAULTSIZE else 0);
+
+    return win32.CreateIconFromResourceEx(
+        entry.ptr,
+        @intCast(entry.len),
+        win32.TRUE,
+        0x00030000,
+        cx,
+        cy,
+        flags,
+    );
+}
+
+fn makeMenuBitmap(ic: Icon) ?win32.HBITMAP {
     const cx = win32.GetSystemMetrics(win32.SM_CXSMICON);
     const cy = win32.GetSystemMetrics(win32.SM_CYSMICON);
+
+    const loaded = loadIcon(ic, cx, cy);
+    const hico = loaded.handle orelse return null;
+    defer if (loaded.owned) {
+        _ = win32.DestroyIcon(hico);
+    };
 
     const hdc_scr = win32.GetDC(null) orelse return null;
     defer _ = win32.ReleaseDC(null, hdc_scr);

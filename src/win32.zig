@@ -200,6 +200,8 @@ pub const MFS_DISABLED: UINT = 0x00000003;
 pub const MFS_CHECKED: UINT = 0x00000008;
 pub const MFS_UNCHECKED: UINT = 0x00000000;
 
+pub const SM_CXICON: i32 = 11;
+pub const SM_CYICON: i32 = 12;
 pub const SM_CXSMICON: i32 = 49;
 pub const SM_CYSMICON: i32 = 50;
 pub const DIB_RGB_COLORS: UINT = 0;
@@ -207,6 +209,7 @@ pub const DI_NORMAL: UINT = 0x0003;
 
 pub const IDI_APPLICATION: ?[*:0]const WCHAR = @as(?[*:0]const WCHAR, @ptrFromInt(32512));
 pub const IMAGE_ICON: UINT = 1;
+pub const LR_DEFAULTCOLOR: UINT = 0x00000000;
 pub const LR_LOADFROMFILE: UINT = 0x00000010;
 pub const LR_DEFAULTSIZE: UINT = 0x00000040;
 
@@ -247,6 +250,15 @@ pub extern "user32" fn AppendMenuW(hMenu: ?HMENU, uFlags: UINT, uIDNewItem: usiz
 pub extern "user32" fn TrackPopupMenu(hMenu: ?HMENU, uFlags: UINT, x: i32, y: i32, nReserved: i32, hWnd: ?HWND, prcRect: ?*anyopaque) callconv(.winapi) BOOL;
 pub extern "user32" fn LoadIconW(hInstance: ?HINSTANCE, lpIconName: ?[*:0]const WCHAR) callconv(.winapi) ?HICON;
 pub extern "user32" fn LoadImageW(hInst: ?HINSTANCE, name: ?[*]const WCHAR, type_: UINT, cx: i32, cy: i32, fuLoad: UINT) callconv(.winapi) ?*anyopaque;
+pub extern "user32" fn CreateIconFromResourceEx(
+    presbits: [*]const u8,
+    dwResSize: DWORD,
+    fIcon: BOOL,
+    dwVer: DWORD,
+    cxDesired: i32,
+    cyDesired: i32,
+    Flags: UINT,
+) callconv(.winapi) ?HICON;
 pub extern "user32" fn DestroyIcon(hIcon: ?HICON) callconv(.winapi) BOOL;
 pub extern "user32" fn SetWindowLongPtrW(hWnd: ?HWND, nIndex: i32, dwNewLong: isize) callconv(.winapi) isize;
 pub extern "user32" fn GetWindowLongPtrW(hWnd: ?HWND, nIndex: i32) callconv(.winapi) isize;
@@ -266,6 +278,7 @@ pub extern "gdi32" fn CreateDIBSection(hdc: ?HDC, pbmi: *const BITMAPINFO, usage
 pub extern "gdi32" fn DeleteObject(ho: ?HGDIOBJ) callconv(.winapi) BOOL;
 
 pub extern "kernel32" fn GetModuleHandleW(lpModuleName: ?[*:0]const WCHAR) callconv(.winapi) ?HINSTANCE;
+pub extern "kernel32" fn GetModuleFileNameW(hModule: ?HINSTANCE, lpFilename: [*]WCHAR, nSize: DWORD) callconv(.winapi) DWORD;
 pub extern "kernel32" fn LoadLibraryW(lpLibFileName: [*:0]const WCHAR) callconv(.winapi) ?HINSTANCE;
 pub extern "kernel32" fn FreeLibrary(hLibModule: ?HINSTANCE) callconv(.winapi) BOOL;
 pub extern "kernel32" fn GetProcAddress(hModule: ?HINSTANCE, lpProcName: [*:0]const u8) callconv(.winapi) ?*const anyopaque;

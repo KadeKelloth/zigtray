@@ -5,7 +5,7 @@ Lightweight, zero-dependency Windows system tray library for Zig (0.17+).
 ## Features
 
 - **Zero dependencies**: direct Win32 API bindings (`user32`, `shell32`, `gdi32`), no libc or external C wrappers required.
-- **Icon support**: load `.ico` from disk, pass raw `HICON`, or use the default executable icon.
+- **Icon support**: load `.ico` from memory (`@embedFile`), PE resources (`.rc` resource ID), disk path (with automatic executable-directory fallback for relative paths), raw `HICON`, or the default executable icon.
 - **Context menus**: items with actions, toggle checks, separators, 32-bit PARGB icons, and native Windows 10/11 **dark mode**.
 - **Modern protocol**: `NOTIFYICON_VERSION_4` with keyboard accessibility (`Enter`/`Space`) and accurate cursor coordinates.
 - **Taskbar recovery**: automatically restores the tray icon if `explorer.exe` restarts (`TaskbarCreated`).
@@ -24,7 +24,7 @@ Lightweight, zero-dependency Windows system tray library for Zig (0.17+).
 Add to your project:
 
 ```bash
-zig fetch --save https://github.com/KadeKelloth/zigtray/archive/refs/tags/v0.1.2.tar.gz
+zig fetch --save https://github.com/KadeKelloth/zigtray/archive/refs/tags/v0.1.3.tar.gz
 ```
 
 In your `build.zig`:
@@ -77,6 +77,27 @@ pub fn main(init: std.process.Init) !void {
     tray.setMenu(menu);
     tray.run();
 }
+```
+
+### Icon Sources
+
+`zigtray.Icon` works for both the tray icon (`Options.icon`, `tray.setIcon`) and menu item icons (`MenuItem.icon`):
+
+```zig
+// 1. Embedded .ico bytes (single-file standalone binary, no runtime files needed)
+.icon = .{ .bytes = @embedFile("assets/icon.ico") },
+
+// 2. Embedded Win32 PE resource ID (from .rc file: `1 ICON "icon.ico"`)
+.icon = .{ .resource = 1 },
+
+// 3. File path on disk (relative paths fall back to the executable's directory)
+.icon = .{ .path = "assets/icon.ico" },
+
+// 4. Raw Win32 HICON handle
+.icon = .{ .handle = my_hicon },
+
+// 5. Default application icon
+.icon = .default,
 ```
 
 ### Non-blocking Loop
