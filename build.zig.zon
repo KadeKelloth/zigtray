@@ -1,6 +1,6 @@
 .{
     .name = .zigtray,
-    .version = "0.1.3",
+    .version = "0.1.4",
     .fingerprint = 0x378abd5f3392d98b,
     .minimum_zig_version = "0.17.0",
     .dependencies = .{},

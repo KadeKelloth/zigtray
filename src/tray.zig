@@ -14,13 +14,14 @@ pub const Icon = union(enum) {
 };
 
 pub const MenuItem = struct {
-    id: u16,
+    id: u16 = 0,
     text: []const u8 = "",
     action: ?*const fn (tray: *Tray) void = null,
     icon: ?Icon = null,
     enabled: bool = true,
     checked: bool = false,
     separator: bool = false,
+    submenu: ?Menu = null,
     cached_bitmap: ?win32.HBITMAP = null,
 };
 
@@ -30,8 +31,9 @@ pub const Menu = struct {
     pub const empty: Menu = .{ .items = .empty };
 
     pub fn deinit(self: *Menu, gpa: std.mem.Allocator) void {
-        for (self.items.items) |it| {
+        for (self.items.items) |*it| {
             if (it.cached_bitmap) |bm| _ = win32.DeleteObject(@ptrCast(bm));
+            if (it.submenu) |*sub| sub.deinit(gpa);
         }
         self.items.deinit(gpa);
     }
@@ -43,12 +45,56 @@ pub const Menu = struct {
     pub fn addSeparator(self: *Menu, gpa: std.mem.Allocator) !void {
         try self.items.append(gpa, .{ .id = 0, .separator = true });
     }
+
+    pub fn addSubmenu(self: *Menu, gpa: std.mem.Allocator, text: []const u8, sub: Menu) !void {
+        try self.items.append(gpa, .{
+            .text = text,
+            .submenu = sub,
+        });
+    }
+
+    pub fn findItem(self: *Menu, id: u16) ?*MenuItem {
+        for (self.items.items) |*it| {
+            if (!it.separator and it.id == id and (id != 0 or it.submenu == null)) {
+                return it;
+            }
+            if (it.submenu) |*sub| {
+                if (sub.findItem(id)) |found| return found;
+            }
+        }
+        return null;
+    }
+
+    pub fn setChecked(self: *Menu, id: u16, checked: bool) void {
+        if (self.findItem(id)) |it| it.checked = checked;
+    }
+
+    pub fn setEnabled(self: *Menu, id: u16, enabled: bool) void {
+        if (self.findItem(id)) |it| it.enabled = enabled;
+    }
+
+    pub fn setItemText(self: *Menu, id: u16, text: []const u8) void {
+        if (self.findItem(id)) |it| it.text = text;
+    }
+
+    pub fn setItemIcon(self: *Menu, id: u16, icon: ?Icon) void {
+        const it = self.findItem(id) orelse return;
+        if (it.cached_bitmap) |bm| {
+            _ = win32.DeleteObject(@ptrCast(bm));
+            it.cached_bitmap = null;
+        }
+        it.icon = icon;
+        if (icon) |ic| {
+            it.cached_bitmap = makeMenuBitmap(ic);
+        }
+    }
 };
 
 pub const Options = struct {
     tooltip: []const u8 = "zigtray",
     icon: Icon = .default,
     dark_mode: bool = true,
+    user_data: ?*anyopaque = null,
     on_click: ?*const fn (tray: *Tray) void = null,
     on_double_click: ?*const fn (tray: *Tray) void = null,
 };
@@ -70,6 +116,7 @@ pub const Tray = struct {
     running: bool,
     wm_taskbar_created: win32.UINT,
     nid: win32.NOTIFYICONDATAW,
+    user_data: ?*anyopaque,
     on_click: ?*const fn (tray: *Tray) void,
     on_dbl_click: ?*const fn (tray: *Tray) void,
 
@@ -118,6 +165,7 @@ pub const Tray = struct {
                 .hIcon = ico,
                 .uTimeoutOrVersion = win32.NOTIFYICON_VERSION_4,
             },
+            .user_data = opts.user_data,
             .on_click = opts.on_click,
             .on_dbl_click = opts.on_double_click,
         };
@@ -160,14 +208,37 @@ pub const Tray = struct {
         self.alloc.destroy(self);
     }
 
+    pub fn userData(self: *const Tray, comptime T: type) ?*T {
+        const ptr = self.user_data orelse return null;
+        return @ptrCast(@alignCast(ptr));
+    }
+
     pub fn setMenu(self: *Tray, m: Menu) void {
-        for (m.items.items) |*it| {
-            if (it.icon) |ic| {
-                it.cached_bitmap = makeMenuBitmap(ic);
-            }
-        }
+        var menu = m;
+        cacheMenuBitmaps(&menu);
         if (self.menu) |*cur| cur.deinit(self.alloc);
-        self.menu = m;
+        self.menu = menu;
+    }
+
+    pub fn findItem(self: *Tray, id: u16) ?*MenuItem {
+        if (self.menu) |*m| return m.findItem(id);
+        return null;
+    }
+
+    pub fn setChecked(self: *Tray, id: u16, checked: bool) void {
+        if (self.menu) |*m| m.setChecked(id, checked);
+    }
+
+    pub fn setEnabled(self: *Tray, id: u16, enabled: bool) void {
+        if (self.menu) |*m| m.setEnabled(id, enabled);
+    }
+
+    pub fn setItemText(self: *Tray, id: u16, text: []const u8) void {
+        if (self.menu) |*m| m.setItemText(id, text);
+    }
+
+    pub fn setItemIcon(self: *Tray, id: u16, icon: ?Icon) void {
+        if (self.menu) |*m| m.setItemIcon(id, icon);
     }
 
     pub fn setTooltip(self: *Tray, txt: []const u8) void {
@@ -250,7 +321,7 @@ pub const Tray = struct {
     }
 
     fn popupMenu(self: *Tray, x: i32, y: i32) void {
-        const m = self.menu orelse return;
+        const m = if (self.menu) |*menu| menu else return;
         if (m.items.items.len == 0) return;
 
         var pt: win32.POINT = .{ .x = x, .y = y };
@@ -262,51 +333,79 @@ pub const Tray = struct {
         const hmenu = win32.CreatePopupMenu() orelse return;
         defer _ = win32.DestroyMenu(hmenu);
 
-        var label_w: [256]win32.WCHAR = undefined;
-        for (m.items.items, 0..) |it, idx| {
-            if (it.separator) {
-                var mii: win32.MENUITEMINFOW = .{
-                    .fMask = win32.MIIM_FTYPE,
-                    .fType = win32.MFT_SEPARATOR,
-                };
-                _ = win32.InsertMenuItemW(hmenu, @intCast(idx), win32.TRUE, &mii);
-                continue;
-            }
-
-            utf8ToWideZ(&label_w, it.text);
-
-            var mask: win32.UINT = win32.MIIM_ID | win32.MIIM_STRING | win32.MIIM_STATE;
-            var state: win32.UINT = if (it.enabled) win32.MFS_ENABLED else win32.MFS_DISABLED;
-            if (it.checked) state |= win32.MFS_CHECKED;
-
-            if (it.cached_bitmap != null) {
-                mask |= win32.MIIM_BITMAP;
-            }
-
-            var mii: win32.MENUITEMINFOW = .{
-                .fMask = mask,
-                .fState = state,
-                .wID = it.id,
-                .dwTypeData = &label_w,
-                .hbmpItem = it.cached_bitmap,
-            };
-            _ = win32.InsertMenuItemW(hmenu, @intCast(idx), win32.TRUE, &mii);
-        }
+        populateMenu(hmenu, m);
 
         const cmd = win32.TrackPopupMenu(hmenu, win32.TPM_RIGHTBUTTON | win32.TPM_RETURNCMD, pt.x, pt.y, 0, self.hwnd, null);
         _ = win32.PostMessageW(self.hwnd, win32.WM_NULL, 0, 0);
 
         if (cmd > 0) {
             const picked_id: u16 = @truncate(@as(u32, @bitCast(cmd)));
-            for (m.items.items) |it| {
-                if (it.id == picked_id) {
-                    if (it.action) |act| act(self);
-                    break;
-                }
+            if (self.findItem(picked_id)) |it| {
+                if (it.action) |act| act(self);
             }
         }
     }
 };
+
+fn cacheMenuBitmaps(m: *Menu) void {
+    for (m.items.items) |*it| {
+        if (it.icon) |ic| {
+            if (it.cached_bitmap == null) {
+                it.cached_bitmap = makeMenuBitmap(ic);
+            }
+        }
+        if (it.submenu) |*sub| {
+            cacheMenuBitmaps(sub);
+        }
+    }
+}
+
+fn populateMenu(hmenu: win32.HMENU, m: *const Menu) void {
+    var label_w: [256]win32.WCHAR = undefined;
+    for (m.items.items, 0..) |*it, idx| {
+        if (it.separator) {
+            var mii: win32.MENUITEMINFOW = .{
+                .fMask = win32.MIIM_FTYPE,
+                .fType = win32.MFT_SEPARATOR,
+            };
+            _ = win32.InsertMenuItemW(hmenu, @intCast(idx), win32.TRUE, &mii);
+            continue;
+        }
+
+        utf8ToWideZ(&label_w, it.text);
+
+        var mask: win32.UINT = win32.MIIM_STRING | win32.MIIM_STATE;
+        var state: win32.UINT = if (it.enabled) win32.MFS_ENABLED else win32.MFS_DISABLED;
+        if (it.checked) state |= win32.MFS_CHECKED;
+
+        var hsub: ?win32.HMENU = null;
+        if (it.submenu) |*sub| {
+            hsub = win32.CreatePopupMenu();
+            if (hsub) |sh| {
+                populateMenu(sh, sub);
+                mask |= win32.MIIM_SUBMENU;
+            }
+        }
+        if (it.submenu == null or it.id != 0) {
+            mask |= win32.MIIM_ID;
+        }
+        if (it.cached_bitmap != null) {
+            mask |= win32.MIIM_BITMAP;
+        }
+
+        var mii: win32.MENUITEMINFOW = .{
+            .fMask = mask,
+            .fState = state,
+            .wID = it.id,
+            .hSubMenu = hsub,
+            .dwTypeData = &label_w,
+            .hbmpItem = it.cached_bitmap,
+        };
+        if (win32.InsertMenuItemW(hmenu, @intCast(idx), win32.TRUE, &mii) == win32.FALSE) {
+            if (hsub) |sh| _ = win32.DestroyMenu(sh);
+        }
+    }
+}
 
 const LoadedIcon = struct {
     handle: ?win32.HICON,

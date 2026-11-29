@@ -134,3 +134,64 @@ test "isRelativePath and resolveExeRelativePathW" {
     const expected_suffix = std.unicode.utf8ToUtf16LeStringLiteral("\\assets\\test.ico");
     try std.testing.expectEqualSlices(win32.WCHAR, expected_suffix, buf[len - expected_suffix.len .. len]);
 }
+
+test "submenu and menu update helpers" {
+    const allocator = std.testing.allocator;
+    var menu: Menu = .empty;
+    defer menu.deinit(allocator);
+
+    var mode_sub: Menu = .empty;
+    try mode_sub.add(allocator, .{ .id = 10, .text = "Normal", .checked = true });
+    try mode_sub.add(allocator, .{ .id = 11, .text = "Silent" });
+
+    var nested_sub: Menu = .empty;
+    try nested_sub.add(allocator, .{ .id = 20, .text = "1s", .checked = true });
+    try nested_sub.add(allocator, .{ .id = 21, .text = "5s" });
+    try mode_sub.addSubmenu(allocator, "Refresh", nested_sub);
+
+    try menu.add(allocator, .{ .id = 1, .text = "Status: Idle", .enabled = false });
+    try menu.addSeparator(allocator);
+    try menu.addSubmenu(allocator, "Mode", mode_sub);
+
+    try std.testing.expect(menu.findItem(0) == null);
+    try std.testing.expect(menu.findItem(999) == null);
+
+    menu.setItemText(1, "Status: Running");
+    menu.setEnabled(1, true);
+    const status = menu.findItem(1).?;
+    try std.testing.expectEqualStrings("Status: Running", status.text);
+    try std.testing.expect(status.enabled);
+
+    menu.setChecked(10, false);
+    menu.setChecked(11, true);
+    try std.testing.expect(!menu.findItem(10).?.checked);
+    try std.testing.expect(menu.findItem(11).?.checked);
+
+    menu.setChecked(20, false);
+    menu.setChecked(21, true);
+    menu.setItemText(21, "5s (active)");
+    const rate = menu.findItem(21).?;
+    try std.testing.expect(rate.checked);
+    try std.testing.expectEqualStrings("5s (active)", rate.text);
+
+    menu.setItemIcon(1, .default);
+    try std.testing.expect(menu.findItem(1).?.cached_bitmap != null);
+    menu.setItemIcon(1, null);
+    try std.testing.expect(menu.findItem(1).?.cached_bitmap == null);
+}
+
+test "userData typed accessor" {
+    const App = struct {
+        count: u32,
+    };
+    var app: App = .{ .count = 42 };
+    var t: Tray = undefined;
+    t.user_data = null;
+    try std.testing.expect(t.userData(App) == null);
+
+    t.user_data = &app;
+    const got = t.userData(App).?;
+    try std.testing.expectEqual(@as(u32, 42), got.count);
+    got.count = 99;
+    try std.testing.expectEqual(@as(u32, 99), app.count);
+}
